@@ -2,6 +2,7 @@ package de.itemis.mps.envgen.cli
 
 import de.itemis.mps.envgen.OS
 import de.itemis.mps.envgen.distribution.MpsVersion
+import de.itemis.mps.envgen.environment.MpsBuild
 import java.io.File
 
 /** finds installed MPS below a folder of installations like `/vol/mps`; folder names are free-form */
@@ -31,6 +32,15 @@ object LocalMpsLocator {
                 { it.name },
             ))
     }
+
+    /** prerelease builds in [installs] by folder name (`MPS-prerelease-263.8311.479`), if `build.txt` agrees */
+    fun prereleases(installs: File): List<MpsVersion.Prerelease> =
+        installs.listFiles().orEmpty().filter { it.isDirectory && isMpsHome(it) }.mapNotNull { dir ->
+            val version = PRERELEASE.find(dir.name)?.value?.let { runCatching { MpsVersion.parse(it) }.getOrNull() } as? MpsVersion.Prerelease
+            version?.takeIf { MpsBuild.of(dir)?.number == it.build }
+        }
+
+    private val PRERELEASE = Regex("""${MpsVersion.PRERELEASE_PREFIX}\d{3}\.\d+(?:\.\d+)?""", RegexOption.IGNORE_CASE)
 
     fun isMpsHome(dir: File) = File(dir, "bin").isDirectory || File(dir, "Contents/bin").isDirectory
 }

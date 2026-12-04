@@ -174,6 +174,52 @@ class PrepareMpsFunctionalTest {
         assertTrue(File(projectDir, ".mpsconfig/Default").isDirectory)
     }
 
+    private fun prerelease(vararg builds: String) = builds.forEach {
+        nexus.mpsPrerelease(it)
+        nexus.marker(it, "25.0.3-b329.124")
+    }
+
+    @Test
+    fun `prepares an exact prerelease build`() {
+        prerelease("263.8311.479")
+        nexus.jbr("25.0.3-b329.124", platform)
+        buildFile("""    mpsVersion.set("prerelease-263.8311.479")
+                environments.register("Default")""")
+
+        val result = runner("generateMpsEnvironment-Default").build()
+        assertEquals(TaskOutcome.SUCCESS, result.task(":prepareMps-prerelease-263.8311.479")?.outcome)
+        val dist = distribution("prerelease-263.8311.479")
+        assertEquals("mps-prerelease-263.8311.479-${platform.os.name}", dist.name)
+        val marker = Properties().apply { File(dist, PreparedDistribution.MARKER_FILE).reader().use { load(it) } }
+        assertEquals("prerelease-263.8311.479", marker.getProperty("mpsVersion"))
+    }
+
+    @Test
+    fun `prerelease follows the newest build, also with the configuration cache, and offline the prepared one`() {
+        prerelease("263.8311.479", "263.8311.516")
+        nexus.jbr("25.0.3-b329.124", platform)
+        nexus.prereleaseListing("263.8311.479")
+        buildFile("""    mpsVersion.set("prerelease")
+                environments.register("Default")""")
+
+        val first = runner("generateMpsEnvironment-Default", "--configuration-cache").build()
+        assertTrue("Newest prerelease build: prerelease-263.8311.479" in first.output, first.output)
+        assertEquals(TaskOutcome.SUCCESS, first.task(":prepareMps-prerelease-263.8311.479")?.outcome)
+        val unchanged = runner("generateMpsEnvironment-Default", "--configuration-cache").build()
+        assertTrue("Configuration cache entry reused" in unchanged.output, unchanged.output)
+
+        nexus.prereleaseListing("263.8311.479", "263.8311.516")
+        val newer = runner("generateMpsEnvironment-Default", "--configuration-cache").build()
+        assertFalse("Configuration cache entry reused" in newer.output, newer.output)
+        assertEquals(TaskOutcome.SUCCESS, newer.task(":prepareMps-prerelease-263.8311.516")?.outcome)
+        val script = File(projectDir, ".mpsconfig/Default/" + EnvironmentGenerator.startScriptName(platform.os, "Default")).readText()
+        assertTrue(distribution("prerelease-263.8311.516").path in script, script)
+
+        nexus.prereleaseListing("263.8311.479", "263.8311.516", "263.8311.600")
+        val offline = runner("generateMpsEnvironment-Default", "--offline").build()
+        assertTrue("Newest prerelease build: prerelease-263.8311.516" in offline.output, offline.output)
+    }
+
     @Test
     fun `environments with the same version share one distribution`() {
         nexus.mps("2026.1")

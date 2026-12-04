@@ -1,5 +1,6 @@
 package de.itemis.mps.envgen.gradle
 
+import de.itemis.mps.envgen.distribution.DistributionPreparer
 import de.itemis.mps.envgen.distribution.JbrResolutionException
 import de.itemis.mps.envgen.distribution.MpsVersion
 import de.itemis.mps.envgen.distribution.Platform
@@ -9,6 +10,7 @@ import de.itemis.mps.envgen.distributionsDir
 import de.itemis.mps.envgen.userCacheDir
 import org.gradle.api.GradleException
 import org.gradle.api.Project
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 import org.gradle.api.file.Directory
 import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.TaskProvider
@@ -35,6 +37,43 @@ internal class DistributionTasks(private val project: Project, private val setti
     fun jbrFor(version: String, jbrVersion: String?): TaskProvider<PrepareJbrTask> {
         val mpsVersion = parse(version)
         return jbrTasks.getOrPut(mpsVersion to jbrVersion) { registerJbr(mpsVersion, jbrVersion) }
+    }
+
+    /**
+     * [version] with `prerelease` replaced by `prerelease-<newest build>`. Looked up once per configuration via
+     * [PrereleaseBuildsSource], which the configuration cache checks at every build: a new build invalidates it.
+     * Offline, the newest prerelease build prepared in the cache folder or the target path is used.
+     */
+    fun concrete(version: String): String {
+        if (!MpsVersion.isLatestPrerelease(version)) return version
+        return newestPrerelease.toString()
+    }
+
+    private val newestPrerelease: MpsVersion.Prerelease by lazy {
+        val newest = if (project.gradle.startParameter.isOffline) {
+            preparedPrereleases().maxOrNull()
+                ?: throw GradleException("'prerelease': no prerelease build is prepared, and Gradle runs offline.")
+        } else {
+            val repositories = project.repositories.withType(MavenArtifactRepository::class.java).map { it.url.toString() }
+                .ifEmpty { listOf(GradleArtifactSource.NEXUS_URL) }
+            val result = project.providers.of(PrereleaseBuildsSource::class.java) { parameters.repositories.set(repositories) }.get()
+            result.failures.forEach { project.logger.warn("Warning: 'prerelease': unable to read $it") }
+            MpsVersion.newestPrerelease(result.builds) ?: throw GradleException(
+                "'prerelease': no prerelease build found in ${repositories.joinToString()} (com.jetbrains.mps:mps-prerelease). " +
+                    "Repositories needing credentials are not supported here: pin prerelease-<build> or use --offline."
+            )
+        }
+        project.logger.lifecycle("Newest prerelease build: $newest")
+        newest
+    }
+
+    private fun preparedPrereleases(): List<MpsVersion.Prerelease> {
+        // where the prepare task would look: the cache folder or, with mpsInTargetPath, the target path
+        val providers = project.providers
+        val folder = if (settings.mpsInTargetPath.getOrElse(false)) settings.targetPath.get().asFile
+        else distributionsDir(userCacheDir(getenv = { providers.environmentVariable(it).orNull }))
+        return folder.listFiles().orEmpty()
+            .mapNotNull { DistributionPreparer.read(it)?.takeIf { d -> d.platform == platform }?.mpsVersion as? MpsVersion.Prerelease }
     }
 
     fun taskName(version: String) = "prepareMps-${parse(version)}"

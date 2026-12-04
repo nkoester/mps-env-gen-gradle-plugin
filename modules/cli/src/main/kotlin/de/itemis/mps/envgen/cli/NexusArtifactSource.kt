@@ -32,13 +32,21 @@ class NexusArtifactSource(
 
     private val baseUrl = repositoryUrl.trimEnd('/')
 
-    override fun mpsArchive(version: MpsVersion): File =
-        fetch("com/jetbrains/mps/$version/mps-$version.zip")
-            ?: throw IOException("MPS $version is not published at $repositoryUrl (com.jetbrains:mps:$version@zip)")
+    override fun mpsArchive(version: MpsVersion): File = with(version) {
+        fetch("${group.replace('.', '/')}/$artifact/$artifactVersion/$artifact-$artifactVersion.zip")
+            ?: throw IOException("MPS $version is not published at $repositoryUrl ($group:$artifact:$artifactVersion@zip)")
+    }
 
     override fun markerJbrVersion(version: MpsVersion): String? {
-        val pom = getText("com/jetbrains/mps/mps-jbr/$version/mps-jbr-$version.pom") ?: return null
+        val v = version.artifactVersion
+        val pom = getText("com/jetbrains/mps/mps-jbr/$v/mps-jbr-$v.pom") ?: return null
         return MARKER_JBR.find(pom)?.groupValues?.get(1)?.trim()
+    }
+
+    /** never cached */
+    override fun prereleaseBuilds(): List<String> {
+        val metadata = getText("com/jetbrains/mps/mps-prerelease/maven-metadata.xml") ?: return emptyList()
+        return VERSION.findAll(metadata).map { it.groupValues[1].trim() }.toList()
     }
 
     override fun publishedJbrVersions(): List<String> {

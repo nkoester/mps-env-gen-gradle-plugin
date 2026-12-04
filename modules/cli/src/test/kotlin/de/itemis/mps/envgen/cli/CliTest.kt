@@ -101,6 +101,27 @@ class NexusArtifactSourceTest {
     }
 }
 
+class NexusPrereleaseTest {
+
+    @TempDir
+    lateinit var tmp: File
+
+    @Test
+    fun `downloads prerelease builds from mps-prerelease and lists them uncached`() {
+        val nexus = FakeNexus(File(tmp, "repo"))
+        nexus.mpsPrerelease("263.8311.479")
+        nexus.prereleaseListing("263.8311.479")
+        NexusServer(nexus.root).use { server ->
+            val source = NexusArtifactSource(server.url, File(tmp, "cache"))
+            val zip = source.mpsArchive(MpsVersion.parse("prerelease-263.8311.479"))
+            assertEquals(File(tmp, "cache/com/jetbrains/mps/mps-prerelease/263.8311.479/mps-prerelease-263.8311.479.zip"), zip)
+            assertEquals(listOf("263.8311.479"), source.prereleaseBuilds())
+            nexus.prereleaseListing("263.8311.479", "263.8311.516")
+            assertEquals(listOf("263.8311.479", "263.8311.516"), source.prereleaseBuilds())
+        }
+    }
+}
+
 class LocalMpsLocatorTest {
 
     @TempDir
@@ -236,6 +257,99 @@ class CommandsTest {
         run("create", File(installs, "MPS-2026.1").path)
         assertEquals("PATH", props(env("MPS-2026.1")).getProperty("mps.origin"))
         assertEquals(0, server.downloads.get())
+    }
+
+    @Test
+    fun `prerelease builds, exact or newest, are named after the build and kept on refresh`() {
+        listOf("263.8311.479", "263.8311.516").forEach {
+            nexus.mpsPrerelease(it)
+            nexus.marker(it, "25.0.3-b329.124")
+        }
+        nexus.prereleaseListing("261.27258.1164", "263.8311.479", "263.8311.516")
+
+        run("create", "prerelease-263.8311.479")
+        val exact = props(env("prerelease-263.8311.479"))
+        assertEquals("NEXUS", exact.getProperty("mps.origin"))
+        assertEquals("prerelease-263.8311.479", exact.getProperty("mps.source"))
+        assertTrue("prerelease-263.8311.479 (nexus, prerelease build)" in output, output.toString())
+        val dist = File(tmp, "cache/distributions/" + Platform.distributionDirName(MpsVersion.parse("prerelease-263.8311.479"), platform.os))
+        assertEquals("mps-prerelease-263.8311.479-${platform.os.name}", dist.name)
+        assertTrue(File(dist, PreparedDistribution.MARKER_FILE).isFile)
+
+        run("create", "prerelease")
+        assertTrue("Newest prerelease build: prerelease-263.8311.516" in output, output.toString())
+        assertEquals("prerelease-263.8311.516", props(env("prerelease-263.8311.516")).getProperty("mps.source"))
+
+        nexus.mpsPrerelease("263.8311.600")
+        nexus.prereleaseListing("263.8311.479", "263.8311.516", "263.8311.600")
+        run("refresh", env("prerelease-263.8311.516").path)
+        assertEquals("prerelease-263.8311.516", props(env("prerelease-263.8311.516")).getProperty("mps.source"), "refresh keeps the build")
+
+        // offline: the newest one prepared
+        run("create", "prerelease", "--name", "offline", "--no-download")
+        assertEquals("prerelease-263.8311.516", props(env("offline")).getProperty("mps.source"))
+
+        val bare = assertThrows<CliktError> { run("create", "263.8311.479") }
+        assertTrue("Write it as prerelease-263.8311.479" in bare.message!!, bare.message)
+        val latest = assertThrows<CliktError> { run("create", "2026.3-latest") }
+        assertTrue("'prerelease'" in latest.message!!, latest.message)
+    }
+
+    @Test
+    fun `prerelease folders in --installs are used if their build matches`() {
+        val installs = File(tmp, "installs")
+        fun install(name: String, build: String) = File(installs, name).apply {
+            File(this, "bin").mkdirs()
+            File(this, "build.txt").writeText("MPS-$build")
+        }
+        val local = install("MPS-prerelease-263.8311.479", "263.8311.479")
+        run("create", "prerelease-263.8311.479", "--installs", installs.path, "--no-download")
+        assertEquals("LOCAL", props(env("prerelease-263.8311.479")).getProperty("mps.origin"))
+        assertEquals(local.path, props(env("prerelease-263.8311.479")).getProperty("mps.path"))
+
+        install("MPS-prerelease-263.8311.500", "263.8311.479")
+        val mismatch = assertThrows<CliktError> { run("create", "prerelease-263.8311.500", "--installs", installs.path, "--no-download") }
+        assertTrue("holds MPS-263.8311.479" in mismatch.message!!, mismatch.message)
+
+        // also when named exactly like the argument
+        install("prerelease-263.8311.501", "263.8311.479")
+        val exactName = assertThrows<CliktError> { run("create", "prerelease-263.8311.501", "--installs", installs.path, "--no-download") }
+        assertTrue("holds MPS-263.8311.479" in exactName.message!!, exactName.message)
+
+        install("MPS-prerelease-263.8311.490", "263.8311.490")
+        run("create", "prerelease", "--installs", installs.path, "--no-download", "--name", "newest-local")
+        // the folder named after 263.8311.500 does not hold it and is skipped
+        assertEquals(File(installs, "MPS-prerelease-263.8311.490").path, props(env("newest-local")).getProperty("mps.path"))
+        assertEquals(0, server.downloads.get())
+    }
+
+    @Test
+    fun `a prerelease build without JBR marker asks for --jbr-version`() {
+        nexus.mpsPrerelease("263.1.1")
+        val e = assertThrows<CliktError> { run("create", "prerelease-263.1.1") }
+        assertTrue("--jbr-version, or --java-home" in e.message!!, e.message)
+    }
+
+    @Test
+    fun `plugins on a prerelease environment, uncertain ones with --plugin-compatible, out of range ones refused`() {
+        nexus.mpsPrerelease("263.8311.479")
+        nexus.marker("263.8311.479", "25.0.3-b329.124")
+        val forRelease = plugin("for-release", since = "261")
+        val e = assertThrows<CliktError> { run("create", "prerelease-263.8311.479", "--plugin", forRelease.path) }
+        assertTrue("built for 261" in e.message!! && "--plugin-compatible" in e.message!!, e.message)
+        run("create", "prerelease-263.8311.479", "--plugin", forRelease.path, "--plugin-compatible", "for-release")
+        assertTrue(File(env("prerelease-263.8311.479"), "mps/plugins/for-release").isDirectory)
+
+        val bounded = File(tmp, "plugins/bounded").apply {
+            File(this, "META-INF").mkdirs()
+            File(this, "META-INF/plugin.xml").writeText(
+                "<idea-plugin><id>com.example.bounded</id><idea-version since-build=\"261\" until-build=\"261.*\"/></idea-plugin>"
+            )
+        }
+        val refused = assertThrows<CliktError> {
+            run("create", "prerelease-263.8311.479", "--name", "x", "--plugin", bounded.path, "--plugin-compatible", "bounded")
+        }
+        assertTrue("supports builds up to 261.*" in refused.message!!, refused.message)
     }
 
     @Test

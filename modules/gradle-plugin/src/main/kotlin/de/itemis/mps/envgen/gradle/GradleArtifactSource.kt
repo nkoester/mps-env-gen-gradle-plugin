@@ -10,6 +10,7 @@ import org.gradle.api.artifacts.component.ModuleComponentSelector
 import org.gradle.api.artifacts.result.ResolvedDependencyResult
 import org.gradle.api.artifacts.result.UnresolvedDependencyResult
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * [ArtifactSource] backed by Gradle dependency resolution against the project repositories,
@@ -18,7 +19,7 @@ import java.io.File
 internal class GradleArtifactSource(private val project: Project) : ArtifactSource {
 
     override fun mpsArchive(version: MpsVersion): File {
-        val notation = "$MPS_GROUP:$MPS_ARTIFACT:$version@zip"
+        val notation = "${version.group}:${version.artifact}:${version.artifactVersion}@zip"
         return detached(notation).incoming.artifactView { lenient(true) }.files.singleOrNull()
             ?: throw GradleException(
                 "Unable to resolve $notation. Make sure a repository providing MPS is configured, e.g. " +
@@ -27,7 +28,7 @@ internal class GradleArtifactSource(private val project: Project) : ArtifactSour
     }
 
     override fun markerJbrVersion(version: MpsVersion): String? {
-        val root = detached("$MARKER_GROUP:$MARKER_ARTIFACT:$version").incoming.resolutionResult.root
+        val root = detached("$MARKER_GROUP:$MARKER_ARTIFACT:${version.artifactVersion}").incoming.resolutionResult.root
         return when (val marker = root.dependencies.singleOrNull()) {
             is ResolvedDependencyResult -> marker.selected.dependencies
                 .map { it.requested }
@@ -41,10 +42,16 @@ internal class GradleArtifactSource(private val project: Project) : ArtifactSour
         }
     }
 
-    override fun publishedJbrVersions(): List<String> {
+    override fun publishedJbrVersions(): List<String> = versions(JBR_GROUP, JBR_ARTIFACT, upToDate = false)
+
+    override fun prereleaseBuilds(): List<String> = versions(MARKER_GROUP, PRERELEASE_ARTIFACT, upToDate = true)
+
+    /** [upToDate]: bypasses Gradle's cache of version listings (24 hours); offline, the cached listing is used */
+    private fun versions(group: String, artifact: String, upToDate: Boolean): List<String> {
         // Gradle has no API to list versions; a rejecting selection rule sees every candidate of the dynamic version
         val versions = mutableListOf<String>()
-        val configuration = detached("$JBR_GROUP:$JBR_ARTIFACT:+").apply {
+        val configuration = detached("$group:$artifact:+").apply {
+            if (upToDate) resolutionStrategy.cacheDynamicVersionsFor(0, TimeUnit.SECONDS)
             resolutionStrategy.componentSelection.all {
                 versions += candidate.version
                 reject("listing versions only")
@@ -65,10 +72,9 @@ internal class GradleArtifactSource(private val project: Project) : ArtifactSour
 
     companion object {
         const val NEXUS_URL = "https://artifacts.itemis.cloud/repository/maven-mps"
-        const val MPS_GROUP = "com.jetbrains"
-        const val MPS_ARTIFACT = "mps"
         const val MARKER_GROUP = "com.jetbrains.mps"
         const val MARKER_ARTIFACT = "mps-jbr"
+        const val PRERELEASE_ARTIFACT = "mps-prerelease"
         const val JBR_GROUP = "com.jetbrains.jdk"
         const val JBR_ARTIFACT = "jbr_jcef"
     }

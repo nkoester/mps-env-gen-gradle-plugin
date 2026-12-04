@@ -12,6 +12,7 @@ import de.itemis.mps.envgen.distribution.Platform
 import de.itemis.mps.envgen.distribution.PreparedDistribution
 import de.itemis.mps.envgen.distribution.PreparedJbr
 import de.itemis.mps.envgen.distribution.resolveJbr
+import de.itemis.mps.envgen.environment.MpsBuild
 import de.itemis.mps.envgen.environment.MpsOrigin
 import java.io.File
 
@@ -34,33 +35,69 @@ class MpsResolver(
      * (`jbr-<version>-<classifier>`), both shared by all environments; with --mps-in-target in [environmentParent],
      * the folder of the environment. [explicitJbr] replaces the default JBR of the MPS version.
      */
-    fun resolve(mps: String, environmentParent: File, explicitJbr: String? = options.jbrVersion): ResolvedMps {
+    fun resolve(mpsArgument: String, environmentParent: File, explicitJbr: String? = options.jbrVersion): ResolvedMps {
+        val mps = concrete(mpsArgument, environmentParent)
         val path = File(mps)
-        if (path.exists()) {
+        if (path.exists() && !mps.startsWith(MpsVersion.PRERELEASE_PREFIX)) {
             if (!path.isDirectory) throw UsageError("MPS path '$mps' is not a directory")
             val home = path.absoluteFile.normalize()
             return ResolvedMps(home, null, MpsOrigin.PATH, home.path, null)
         }
         val installs = installs()
         installs?.let { LocalMpsLocator.byName(it, mps) }?.let {
+            (runCatching { MpsVersion.parse(mps) }.getOrNull() as? MpsVersion.Prerelease)?.let { version -> checkBuild(it, version) }
             info("Using local MPS installation $it")
             return ResolvedMps(it.absoluteFile.normalize(), null, MpsOrigin.LOCAL, mps, null)
         }
         val version = runCatching { MpsVersion.parse(mps) }.getOrElse {
-            throw UsageError("'$mps' is neither an existing MPS path, a folder in ${installs ?: "--installs"}, nor an MPS version like 2025.1.4")
+            throw UsageError(
+                "'$mps' is neither an existing MPS path, a folder in ${installs ?: "--installs"}, nor an MPS version like " +
+                    "2025.1.4, ${MpsVersion.PRERELEASE_PREFIX}263.8311.479 or ${MpsVersion.LATEST_PRERELEASE}" +
+                    (it.message?.takeIf { m -> "Write it as" in m || "'${MpsVersion.LATEST_PRERELEASE}'" in m }?.let { m -> ". $m" } ?: "")
+            )
         }
         installs?.let { base ->
             LocalMpsLocator.find(base, version, OS.current)?.let {
+                checkBuild(it, version)
                 info("Using local MPS installation $it")
                 return ResolvedMps(it, null, MpsOrigin.LOCAL, version.toString(), null)
             }
             verbose("No MPS $version in $base")
         }
-        if (options.noDownload) throw failure("MPS $version not found locally and --no-download is set")
-
+        // with --no-download, prepared() and jbr() reuse what is prepared and refuse to download
         val prepared = prepared(version, environmentParent)
         val jbr = jbr(prepared, environmentParent, explicitJbr)
         return ResolvedMps(prepared.home, jbr.javaHome, MpsOrigin.NEXUS, version.toString(), jbr.version.toString(), explicitJbr != null)
+    }
+
+    /**
+     * [mps] with `prerelease` replaced by the newest prerelease build (`prerelease-<build>`): from Nexus, with
+     * --no-download the newest one prepared or in the installations folder. Anything else is returned as is.
+     */
+    fun concrete(mps: String, environmentParent: File): String {
+        // the keyword wins over a folder of that name; ./prerelease is a path
+        if (!MpsVersion.isLatestPrerelease(mps)) return mps
+        val newest = if (options.noDownload) {
+            val prepared = distributionsTarget(environmentParent, options.mpsInTarget).listFiles().orEmpty()
+                .mapNotNull { DistributionPreparer.read(it)?.takeIf { d -> d.platform == Platform.current }?.mpsVersion }
+            val local = installs()?.let { LocalMpsLocator.prereleases(it) }.orEmpty()
+            (prepared + local).filterIsInstance<MpsVersion.Prerelease>().maxOrNull()
+                ?: throw failure("No prerelease build prepared or in ${installs() ?: "--installs"}, and --no-download is set")
+        } else {
+            MpsVersion.newestPrerelease(source.prereleaseBuilds())
+                ?: throw failure("No prerelease build published at ${options.repository} (com.jetbrains.mps:mps-prerelease)")
+        }
+        info("Newest prerelease build: $newest")
+        return newest.toString()
+    }
+
+    /** a folder named after a prerelease build must hold that build */
+    private fun checkBuild(home: File, version: MpsVersion) {
+        if (version !is MpsVersion.Prerelease) return
+        val build = MpsBuild.of(home)?.number
+        if (build != version.build) {
+            throw failure("$home is named after $version but holds ${build?.let { "MPS-$it" } ?: "no readable build.txt"}")
+        }
     }
 
     /**
@@ -124,7 +161,7 @@ class MpsResolver(
     private fun resolveJbr(version: MpsVersion, platform: Platform, explicit: String?) = try {
         source.resolveJbr(version, platform, explicit).also { it.resolution.warning?.let(warn) }
     } catch (e: JbrResolutionException) {
-        throw failure(e.message!!)
+        throw failure(e.message!!.replace("Set 'jbrVersion' explicitly", "Set --jbr-version, or --java-home for a local JDK"))
     }
 
     private fun <T> prepare(action: () -> T): T = try {

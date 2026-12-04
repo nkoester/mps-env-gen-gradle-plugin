@@ -111,7 +111,7 @@ import de.itemis.mps.envgen.environment.Theme
 
 mpsEnvironments {
     // defaults for all environments
-    mpsVersion.set("2025.1.4")                                  // MPS 2022.2+ from Nexus
+    mpsVersion.set("2025.1.4")                                  // MPS 2022.2+ from Nexus, or a prerelease build (5.1.2)
     projectPath.set(layout.projectDirectory.dir("mps-project"))  // optional: trusted and opened on first start
     // also: mpsPath, jbrVersion (also per environment), javaHome, targetPath (default .mpsconfig),
     //       mpsInTargetPath (prepare MPS in targetPath instead of the shared cache folder)
@@ -435,6 +435,30 @@ The default cache dir can be overwritten via `cache-dir` or set to be next to th
 - unused `mps-*` and `jbr-*` folders are not removed automatically
 - the folder can be deleted at any time: archives are downloaded again when needed, and `mps-env-gen refresh <env>` or `./gradlew generateMpsEnvironment-<Name>` prepares a missing MPS or JBR again
 
+### 5.1.2 Prerelease builds
+
+Builds between releases are published as `com.jetbrains.mps:mps-prerelease:<build>`, e.g. `263.8311.479` for the coming MPS 2026.3.
+Both the CLI (`<mps>`, `--mps`) and the Gradle plugin (`mpsVersion`) take them with the prefix `prerelease`:
+
+| Value                     | MPS                                                                    |
+| ------------------------- | ---------------------------------------------------------------------- |
+| `prerelease-263.8311.479` | exactly this build, e.g. the `mpsVersion` a project pins for its build |
+| `prerelease`              | the newest published build                                             |
+
+- the environment and the prepared MPS are named after the build: `prerelease-263.8311.479`, `mps-prerelease-263.8311.479-<OS>`
+- the JBR comes from the build's `mps-jbr` marker on Nexus, like for releases
+- an installations folder is searched for `MPS-prerelease-<build>`, whose `build.txt` must hold that build
+- a bare build number (`263.8311.479`) is refused, as it would clash with folder names
+
+`prerelease` is resolved when it is used:
+
+- CLI: `create` prints the newest build and records it; `refresh` keeps it, `refresh --mps prerelease` moves to the newest one
+- Gradle: every build asks the first Maven repository of the project for the newest build (`maven-metadata.xml`, no credentials), also when the configuration cache is reused; a new build is prepared and the environment switches to it
+- offline (`--no-download`, `gradle --offline`): the newest build already prepared, or for the CLI also one in the installations folder
+
+> **Not reproducible:** with `prerelease`, the same checkout gets another MPS as soon as JetBrains publishes a build, and that may need a migration of the project, which cannot be undone.
+> Pin `prerelease-<build>` for anything shared, such as a project's build or CI.
+
 ## 5.2 Start scripts
 
 - `startMPS_<OS>_<name>.sh|.bat` starts MPS with the environment and needs neither Gradle nor `mps-env-gen`
@@ -638,6 +662,12 @@ Run it locally (Linux uses Xvfb, `SMOKE_SHOW=1` shows the window):
 ./gradlew :cli:installDist
 smoke-test/smoke.sh 2026.1 smoke-test/mps-2026.1
 smoke-test/smoke.sh 2022.2.4 smoke-test/mps-2022.2
+```
+
+Before a release, also check the newest prerelease build locally (not in CI, as it changes daily):
+
+```bash
+smoke-test/smoke.sh prerelease smoke-test/mps-2026.1
 ```
 
 On Windows: `pwsh smoke-test/smoke.ps1 2026.1 smoke-test/mps-2026.1`.

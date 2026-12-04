@@ -14,9 +14,17 @@ class FakeNexus(val root: File) {
     val url: String get() = root.toURI().toString()
 
     /** generic MPS zip like on Nexus: no top-level folder, no executable bits, Linux-only launch record */
-    fun mps(version: String) {
-        val dir = artifactDir("com.jetbrains", "mps", version)
-        File(dir, "mps-$version.pom").writeText(pom("com.jetbrains", "mps", version, packaging = "zip"))
+    fun mps(version: String) = mpsZip("com.jetbrains", "mps", version, buildNumber(version))
+
+    /** prerelease build `com.jetbrains.mps:mps-prerelease:<build>`, same content as [mps] */
+    fun mpsPrerelease(build: String) = mpsZip("com.jetbrains.mps", "mps-prerelease", build, build)
+
+    /** `maven-metadata.xml` of `mps-prerelease` */
+    fun prereleaseListing(vararg builds: String) = listing("com.jetbrains.mps", "mps-prerelease", builds.toList())
+
+    private fun mpsZip(group: String, artifact: String, version: String, build: String) {
+        val dir = artifactDir(group, artifact, version)
+        File(dir, "$artifact-$version.pom").writeText(pom(group, artifact, version, packaging = "zip"))
         val files = listOf(
             "bin/mps.sh", "bin/mps64.vmoptions",
             "bin/linux/mps", "bin/linux/fsnotifier", "bin/linux/restarter",
@@ -26,9 +34,9 @@ class FakeNexus(val root: File) {
             "lib/jna/amd64/libjnidispatch.so", "lib/jna/aarch64/libjnidispatch.so", "lib/app.jar",
         ).associateWith { it } + mapOf(
             "product-info.json" to """{"launch":[{"os":"Linux","arch":"amd64","launcherPath":"bin/mps"}]}""",
-            "build.txt" to "MPS-${buildNumber(version)}",
+            "build.txt" to "MPS-$build",
         )
-        val zipFile = File(dir, "mps-$version.zip")
+        val zipFile = File(dir, "$artifact-$version.zip")
         ZipOutputStream(zipFile.outputStream()).use { zip ->
             files.forEach { (name, content) ->
                 zip.putNextEntry(ZipEntry(name))
@@ -76,10 +84,12 @@ class FakeNexus(val root: File) {
         File(file.path + ".sha1").writeText(digest.joinToString("") { "%02x".format(it) })
     }
 
-    fun jbrVersionListing(vararg versions: String) {
-        val dir = File(root, "com/jetbrains/jdk/jbr_jcef").apply { mkdirs() }
+    fun jbrVersionListing(vararg versions: String) = listing("com.jetbrains.jdk", "jbr_jcef", versions.toList())
+
+    private fun listing(group: String, artifact: String, versions: List<String>) {
+        val dir = File(root, "${group.replace('.', '/')}/$artifact").apply { mkdirs() }
         File(dir, "maven-metadata.xml").writeText(
-            "<metadata><groupId>com.jetbrains.jdk</groupId><artifactId>jbr_jcef</artifactId><versioning>" +
+            "<metadata><groupId>$group</groupId><artifactId>$artifact</artifactId><versioning>" +
                 "<latest>${versions.last()}</latest><release>${versions.last()}</release><versions>" +
                 versions.joinToString("") { "<version>$it</version>" } + "</versions></versioning></metadata>"
         )

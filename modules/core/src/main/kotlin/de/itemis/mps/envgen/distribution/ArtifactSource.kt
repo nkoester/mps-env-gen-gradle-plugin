@@ -7,11 +7,14 @@ import java.io.File
  * plugin; a standalone client can implement it without Gradle.
  */
 interface ArtifactSource {
-    /** generic MPS zip `com.jetbrains:mps:<version>@zip` */
+    /** generic MPS zip `com.jetbrains:mps:<version>@zip`, `com.jetbrains.mps:mps-prerelease:<build>@zip` for prerelease builds */
     fun mpsArchive(version: MpsVersion): File
 
-    /** `jbr_jcef` version required by the marker POM `com.jetbrains.mps:mps-jbr:<version>`, null without marker */
+    /** `jbr_jcef` version required by the marker POM `com.jetbrains.mps:mps-jbr:<version or build>`, null without marker */
     fun markerJbrVersion(version: MpsVersion): String?
+
+    /** all published prerelease builds (versions of `com.jetbrains.mps:mps-prerelease`), up to date */
+    fun prereleaseBuilds(): List<String>
 
     /** all published `jbr_jcef` versions */
     fun publishedJbrVersions(): List<String>

@@ -52,12 +52,14 @@ class MpsEnvGenCommand(services: CliServices = CliServices()) : CoreNoOpCliktCom
           mps-env-gen create 2025.1.4 --temp --start           throw-away environment, started right away
           mps-env-gen create 2025.1.4 --project ./mps-project  environment for a project in ./.mpsconfig/2025.1.4
           mps-env-gen create /opt/MPS-2025.1.4 --name review   use an installed MPS
+          mps-env-gen create prerelease --temp                 newest prerelease build, e.g. prerelease-263.8311.516
           mps-env-gen copy 2025.1.4 try-2026.1 --mps 2026.1    same settings and plugins, other MPS version
           mps-env-gen refresh 2025.1.4 --start -d              start again, with debugging this time
           mps-env-gen refresh 2025.1.4 --xmx 6g                apply a setting to an existing environment
           mps-env-gen init-defaults                            template for defaults of create, e.g. installs=/vol/mps
 
         MPS versions are taken from --installs (or ${'$'}MPS_ENV_GEN_INSTALLS) if present there, otherwise downloaded.
+        Prerelease builds: prerelease-<build> (e.g. prerelease-263.8311.479), or prerelease for the newest one.
         Without the tool, start an environment with its startMPS_<OS>_<name> script (add -d for debugging).
     """.trimIndent()
 
@@ -180,7 +182,8 @@ abstract class EnvironmentCommand(name: String, protected val services: CliServi
         val details = listOfNotNull(
             "path" to spec.environmentDir.path,
             "created" to (stored?.created ?: "?"),
-            "MPS" to "${spec.mpsSource} (${spec.mpsOrigin.name.lowercase()})",
+            "MPS" to "${spec.mpsSource} (${spec.mpsOrigin.name.lowercase()}" +
+                (if (spec.mpsSource.startsWith(MpsVersion.PRERELEASE_PREFIX)) ", prerelease build)" else ")"),
             spec.jbrVersion?.let { "JBR" to it },
             "debugging" to if (spec.debug) "on, port ${spec.debugPort}" else "off (start script: -d)",
             spec.httpPort?.let { "http port" to "$it (fixed)" },
@@ -204,7 +207,8 @@ abstract class EnvironmentCommand(name: String, protected val services: CliServi
 
 class CreateCommand(services: CliServices) : EnvironmentCommand("create", services) {
 
-    override fun help(context: Context) = "Create a new environment for <mps> (version, e.g. 2025.1.4, or path to an installation)."
+    override fun help(context: Context) =
+        "Create a new environment for <mps> (version, e.g. 2025.1.4, prerelease build, or path to an installation)."
 
     override fun helpEpilog(context: Context) = """
         Examples:
@@ -212,9 +216,13 @@ class CreateCommand(services: CliServices) : EnvironmentCommand("create", servic
           mps-env-gen create 2025.1.4 --installs /vol/mps --project ./mps-project --theme dark
           mps-env-gen create MPS-2022.2.4-linux --installs /vol/mps --name legacy
           mps-env-gen create /opt/MPS-2025.1.4 --xmx 6g --vm-option=-Dmy.option=1
+          mps-env-gen create prerelease-263.8311.479 --project ./mps-project
+          mps-env-gen create prerelease --temp --start
     """.trimIndent()
 
-    private val mps by argument("mps", help = "MPS version, folder name in --installs, or path to an MPS installation",
+    private val mps by argument(
+        "mps",
+        help = "MPS version, prerelease-<build>, prerelease (newest build), folder name in --installs, or path to an MPS installation",
         completionCandidates = INSTALLS_COMPLETION)
     private val name by option("-n", "--name", help = "environment name (default: MPS version; with --temp plus date and time)")
     private val temp by option("-t", "--temp", help = "throw-away environment below \$TMPDIR/mps-env-gen").flag()
@@ -234,12 +242,16 @@ class CreateCommand(services: CliServices) : EnvironmentCommand("create", servic
         // checked before anything is written
         val startArgs = startOptions.scriptArguments()
         val parent = if (temp) services.tempDir().absoluteFile else targetPath
+        val resolver = MpsResolver(source, services, ::info, ::verbose, ::warn)
+        // the newest prerelease build names the environment; resolved before anything is downloaded
+        val concreteMps = resolver.concrete(mps, parent)
         // checked before resolving, which may download MPS
-        val baseName = name ?: File(mps).takeIf { it.exists() }?.absoluteFile?.normalize()?.name ?: mps
+        val baseName = name ?: File(concreteMps).takeIf { it.exists() && !concreteMps.startsWith(MpsVersion.PRERELEASE_PREFIX) }
+            ?.absoluteFile?.normalize()?.name ?: concreteMps
         val envName = if (temp && name == null) "$baseName-${LocalDateTime.now().format(TIMESTAMP)}" else baseName
         val dir = checkNewName(parent, envName)
         val plugins = pluginOptions.applyTo(emptyList())
-        val resolved = MpsResolver(source, services, ::info, ::verbose, ::warn).resolve(mps, parent)
+        val resolved = resolver.resolve(concreteMps, parent)
 
         val defaults = EnvironmentSpec(
             targetPath = parent, environmentName = envName, os = listOf(OS.current),
@@ -273,7 +285,7 @@ class CopyCommand(services: CliServices) : EnvironmentCommand("copy", services) 
     private val env by argument("env", help = "environment path or name")
     private val newName by argument("new-name")
     private val into by option("-l", "--into", help = "folder for the copy (default: next to the source)").file(canBeFile = false)
-    private val mps by option("-m", "--mps", help = "use another MPS (version, folder name in --installs, or path) for the copy",
+    private val mps by option("-m", "--mps", help = "use another MPS (version, prerelease-<build>, prerelease, folder name in --installs, or path) for the copy",
         completionCandidates = INSTALLS_COMPLETION)
     private val withCaches by option("-w", "--with-caches", help = "also copy caches and logs").flag()
     private val source by MpsSourceOptions()
@@ -363,7 +375,7 @@ class RefreshCommand(services: CliServices) : EnvironmentCommand("refresh", serv
     """.trimIndent()
 
     private val env by argument("env", help = "environment path or name")
-    private val mps by option("-m", "--mps", help = "switch to another MPS (version, folder name in --installs, or path)",
+    private val mps by option("-m", "--mps", help = "switch to another MPS (version, prerelease-<build>, prerelease, folder name in --installs, or path)",
         completionCandidates = INSTALLS_COMPLETION)
     private val resetSettings by option("-R", "--reset-settings",
         help = "rewrite vmoptions, idea.properties and the MPS option files with the stored or given settings " +
@@ -447,6 +459,7 @@ private val INSTALLS_COMPLETION = CompletionCandidates.Custom { shell ->
             local cur="${'$'}{word-${'$'}{COMP_WORDS[COMP_CWORD]}}" dir="${'$'}{MPS_ENV_GEN_INSTALLS:-${'$'}{MPS_BASE_PATH:-}}" entry i version
             # a whole version in a folder name, as LocalMpsLocator matches it
             local re='(^|[^0-9.])([0-9]{4}\.[0-9]+(\.[0-9]+)?(-(EAP|RC)[0-9]*)?)([^0-9.]|${'$'})'
+            local prerelease='prerelease-[0-9]{3}\.[0-9]+(\.[0-9]+)?'
             local -a names=()
             if [[ "${'$'}{cur}" == */* ]]; then
                 COMPREPLY=(${'$'}(compgen -d -- "${'$'}{cur}"))
@@ -465,8 +478,13 @@ private val INSTALLS_COMPLETION = CompletionCandidates.Custom { shell ->
                     # MPS installations only, as accepted by create
                     [[ -d "${'$'}{entry}bin" || -d "${'$'}{entry}Contents/bin" ]] || continue
                     entry="${'$'}{entry%/}"
-                    [[ "${'$'}{entry##*/}" =~ ${'$'}re ]] || continue
-                    version="${'$'}{BASH_REMATCH[2]}"
+                    if [[ "${'$'}{entry##*/}" =~ ${'$'}prerelease ]]; then
+                        version="${'$'}{BASH_REMATCH[0]}"
+                    elif [[ "${'$'}{entry##*/}" =~ ${'$'}re ]]; then
+                        version="${'$'}{BASH_REMATCH[2]}"
+                    else
+                        continue
+                    fi
                     # e.g. linux and mac installations of one version
                     [[ " ${'$'}{names[*]} " == *" ${'$'}{version} "* ]] || names+=("${'$'}{version}")
                 done
@@ -474,6 +492,8 @@ private val INSTALLS_COMPLETION = CompletionCandidates.Custom { shell ->
                 # no installations folder: versions downloadable from Nexus, packaged with the tool
                 names=($versions)
             fi
+            # the newest prerelease build, resolved on use
+            names+=(prerelease)
             COMPREPLY=(${'$'}(compgen -W "${'$'}{names[*]}" -- "${'$'}{cur}"))
         """.trimIndent()
         // fish: installations from the environment, else the packaged versions
@@ -481,8 +501,9 @@ private val INSTALLS_COMPLETION = CompletionCandidates.Custom { shell ->
             "\"(if set -q MPS_ENV_GEN_INSTALLS; or set -q MPS_BASE_PATH; " +
                 "for d in \$MPS_ENV_GEN_INSTALLS/*/bin/ \$MPS_BASE_PATH/*/bin/; " +
                 "string match -rg '(?:^|[^0-9.])(\\d{4}\\.\\d+(?:\\.\\d+)?(?:-(?:EAP|RC)\\d*)?)(?:[^0-9.]|\$)' (basename (dirname \$d)); " +
+                "string match -r 'prerelease-\\d{3}\\.\\d+(?:\\.\\d+)?' (basename (dirname \$d)); " +
                 "end 2>/dev/null | sort -u; " +
-                "else; string split ' ' '$versions'; end)\""
+                "else; string split ' ' '$versions'; end; echo prerelease)\""
     }
 }
 

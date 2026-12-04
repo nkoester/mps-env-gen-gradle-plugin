@@ -35,6 +35,13 @@ class JbrResolverTest {
     }
 
     @Test
+    fun `prerelease builds take the JBR of their marker`() {
+        assertEquals("25.0.3-b329.124", resolve("prerelease-263.8311.479", marker = "25.0.3-b329.124").version.toString())
+        val e = assertThrows<JbrResolutionException> { resolve("prerelease-263.8311.479") }
+        assertTrue("No JBR known for MPS prerelease-263.8311.479" in e.message!!, e.message)
+    }
+
+    @Test
     fun `uses built-in table without marker`() {
         val r = resolve("2022.2.4")
         assertEquals("17.0.6-b469.82", r.version.toString())

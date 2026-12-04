@@ -1,45 +1,116 @@
 package de.itemis.mps.envgen.distribution
 
-/** MPS version as published on Nexus, e.g. `2022.2`, `2024.1.5`, `2026.1-RC1` */
-data class MpsVersion(val year: Int, val minor: Int, val patch: Int, val qualifier: String?) : Comparable<MpsVersion> {
+/**
+ * MPS version as published on Nexus: a [Release] (`2022.2`, `2024.1.5`, `2026.1-RC1`, artifact `com.jetbrains:mps`)
+ * or a [Prerelease] build (`prerelease-263.8311.479`, artifact `com.jetbrains.mps:mps-prerelease`).
+ * [toString] and [parse] round-trip; the string is used in folder names, task names and the environment metadata.
+ */
+sealed class MpsVersion : Comparable<MpsVersion> {
 
-    val isPreRelease: Boolean get() = qualifier != null
+    /** Maven coordinates of the generic zip */
+    abstract val group: String
+    abstract val artifact: String
+    abstract val artifactVersion: String
 
-    /** pre-releases sort before the release with the same numbers: EAP < RC < release */
-    override fun compareTo(other: MpsVersion): Int =
-        compareValuesBy(
-            this, other,
-            { it.year }, { it.minor }, { it.patch }, { it.qualifierRank }, { it.qualifierNumber }, { it.qualifier.orEmpty() },
-        )
+    /** series in release notation, e.g. `2026.3` for build 263.8311.479 */
+    abstract val series: String
 
-    private val qualifierRank: Int
-        get() = when {
-            qualifier == null -> 2
-            qualifier.startsWith("RC", ignoreCase = true) -> 1
-            else -> 0
+    data class Release(val year: Int, val minor: Int, val patch: Int, val qualifier: String?) : MpsVersion() {
+        override val group get() = "com.jetbrains"
+        override val artifact get() = "mps"
+        override val artifactVersion get() = toString()
+        override val series get() = "$year.$minor"
+
+        override fun toString(): String = buildString {
+            append("$year.$minor")
+            if (patch > 0) append(".$patch")
+            qualifier?.let { append("-$it") }
         }
-
-    private val qualifierNumber: Int
-        get() = qualifier?.takeLastWhile { it.isDigit() }?.toIntOrNull() ?: 0
-
-    override fun toString(): String = buildString {
-        append("$year.$minor")
-        if (patch > 0) append(".$patch")
-        qualifier?.let { append("-$it") }
     }
 
+    /** prerelease build [build] (`<baseline>.<build>[.<n>]`), published between releases */
+    data class Prerelease(val build: String) : MpsVersion() {
+        override val group get() = "com.jetbrains.mps"
+        override val artifact get() = "mps-prerelease"
+        override val artifactVersion get() = build
+        override val series get() = "${2000 + baseline / 10}.${baseline % 10}"
+
+        /** IntelliJ baseline, e.g. `263` */
+        val baseline: Int get() = build.substringBefore('.').toInt()
+
+        internal val numbers: List<Int> get() = build.split('.').map { it.toInt() }
+
+        override fun toString(): String = "$PRERELEASE_PREFIX$build"
+    }
+
+    /** EAP and RC versions of a release; not [Prerelease] builds */
+    val isPreRelease: Boolean get() = this is Release && qualifier != null
+
+    /**
+     * releases by number, EAP < RC < release; a prerelease build counts as a pre-release of its series and sorts
+     * before its EAP and RC versions
+     */
+    override fun compareTo(other: MpsVersion): Int {
+        compareValuesBy(this, other, { it.key[0] }, { it.key[1] }, { it.key[2] }, { it.key[3] }, { it.key[4] }).let { if (it != 0) return it }
+        if (this is Prerelease && other is Prerelease) {
+            for (i in 0 until maxOf(numbers.size, other.numbers.size)) {
+                val c = numbers.getOrElse(i) { 0 }.compareTo(other.numbers.getOrElse(i) { 0 })
+                if (c != 0) return c
+            }
+            return 0
+        }
+        return (this as? Release)?.qualifier.orEmpty().compareTo((other as? Release)?.qualifier.orEmpty())
+    }
+
+    /** year, minor, patch, rank (prerelease build < EAP < RC < release), qualifier number */
+    private val key: List<Int>
+        get() = when (this) {
+            is Release -> listOf(
+                year, minor, patch,
+                when {
+                    qualifier == null -> 3
+                    qualifier.startsWith("RC", ignoreCase = true) -> 2
+                    else -> 1
+                },
+                qualifier?.takeLastWhile { it.isDigit() }?.toIntOrNull() ?: 0,
+            )
+            is Prerelease -> listOf(2000 + baseline / 10, baseline % 10, 0, 0, 0)
+        }
+
     companion object {
-        private val PATTERN = Regex("""^(\d{4})\.(\d+)(?:\.(\d+))?(?:-([A-Za-z0-9.]+))?$""")
+        /** prefix of prerelease builds; alone it stands for the newest prerelease build ([isLatestPrerelease]) */
+        const val PRERELEASE_PREFIX = "prerelease-"
+        const val LATEST_PRERELEASE = "prerelease"
+
+        private val RELEASE = Regex("""^(\d{4})\.(\d+)(?:\.(\d+))?(?:-([A-Za-z0-9.]+))?$""")
+        // components fit an Int; no leading zeros, so one build has one name
+        private val BUILD = Regex("""^[1-9]\d{2}\.(?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8}))?$""")
 
         val FIRST_SUPPORTED = parse("2022.2")
 
+        /** the newest prerelease build, resolved against Nexus before use */
+        fun isLatestPrerelease(version: String): Boolean = version.trim().equals(LATEST_PRERELEASE, ignoreCase = true)
+
         fun parse(version: String): MpsVersion {
-            val m = requireNotNull(PATTERN.matchEntire(version.trim())) {
-                "Invalid MPS version '$version'. Expected e.g. 2024.1, 2024.1.5 or 2026.1-RC1"
+            val v = version.trim()
+            if (v.startsWith(PRERELEASE_PREFIX, ignoreCase = true)) {
+                val build = v.substring(PRERELEASE_PREFIX.length)
+                require(BUILD.matches(build)) { "Invalid MPS prerelease build '$version'. Expected e.g. ${PRERELEASE_PREFIX}263.8311.479" }
+                return Prerelease(build)
+            }
+            require(!isLatestPrerelease(v)) { "'$LATEST_PRERELEASE' stands for the newest prerelease build and must be resolved first" }
+            require(!BUILD.matches(v)) { "'$version' looks like a prerelease build. Write it as $PRERELEASE_PREFIX$v" }
+            val m = requireNotNull(RELEASE.matchEntire(v)) {
+                "Invalid MPS version '$version'. Expected e.g. 2024.1, 2024.1.5, 2026.1-RC1, ${PRERELEASE_PREFIX}263.8311.479 or $LATEST_PRERELEASE"
             }
             val (year, minor, patch, qualifier) = m.destructured
-            return MpsVersion(year.toInt(), minor.toInt(), patch.ifEmpty { "0" }.toInt(), qualifier.ifEmpty { null })
+            require(!qualifier.equals("latest", ignoreCase = true)) { "'$version' is not supported. Use '$LATEST_PRERELEASE' for the newest prerelease build" }
+            return Release(year.toInt(), minor.toInt(), patch.ifEmpty { "0" }.toInt(), qualifier.ifEmpty { null })
         }
+
+        /** the newest of [builds] (versions of `mps-prerelease` on Nexus); unparsable entries are ignored */
+        fun newestPrerelease(builds: List<String>): Prerelease? =
+            builds.filter { BUILD.matches(it.trim()) }.map { Prerelease(it.trim()) }.maxOrNull()
     }
 }
 

@@ -110,10 +110,10 @@ data class Platform(
         /** prefix of prepared distributions inside the target path */
         const val DISTRIBUTION_DIR_PREFIX = "mps-"
 
-        private val DISTRIBUTION_DIR = Regex("""mps-\d{4}\.\d+.*-(LINUX|MAC|WINDOWS)""")
+        private val DISTRIBUTION_DIR = Regex("""mps-(\d{4}\.\d+|prerelease-\d+\.\d+).*-(LINUX|MAC|WINDOWS)""")
         private val JBR_DIR_NAME = Regex("""jbr-\d+.*-(linux|osx|windows)-(x64|aarch64)""")
 
-        /** folder name of a prepared MPS (without JBR) inside the target path, e.g. `mps-2025.1.4-LINUX` */
+        /** folder name of a prepared MPS (without JBR) inside the target path, e.g. `mps-2025.1.4-LINUX`, `mps-prerelease-263.8311.479-LINUX` */
         fun distributionDirName(mpsVersion: MpsVersion, os: OS): String = "$DISTRIBUTION_DIR_PREFIX$mpsVersion-${os.name}"
 
         /** folder name of a prepared JBR next to the prepared MPS distributions, e.g. `jbr-21.0.8-b1163.69-linux-x64` */

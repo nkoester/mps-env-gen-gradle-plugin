@@ -259,6 +259,10 @@ class DistributionLayoutTest {
     fun `distribution dir name`() {
         assertEquals("mps-2025.3-LINUX", Platform.distributionDirName(MpsVersion.parse("2025.3"), OS.LINUX))
         assertEquals("mps-2026.1-RC1-MAC", Platform.distributionDirName(MpsVersion.parse("2026.1-RC1"), OS.MAC))
+        val prerelease = Platform.distributionDirName(MpsVersion.parse("prerelease-263.8311.479"), OS.LINUX)
+        assertEquals("mps-prerelease-263.8311.479-LINUX", prerelease)
+        assertTrue(Platform.isReservedEnvironmentName(prerelease))
+        assertFalse(Platform.isReservedEnvironmentName("prerelease-263.8311.479"), "default name of prerelease environments")
     }
 
     @Test

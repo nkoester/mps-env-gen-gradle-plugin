@@ -56,6 +56,16 @@ class DistributionPreparerTest {
     }
 
     @Test
+    fun `records and reuses a prerelease build`() {
+        val build = MpsVersion.parse("prerelease-263.8311.479")
+        val target = File(tmp, Platform.distributionDirName(build, platform.os))
+        val prepared = DistributionPreparer.prepareMps(target, platform, build, jbr, unpackMps = { write(it, "bin/mps.sh") })
+        assertEquals("prerelease-263.8311.479", marker(target).getProperty("mpsVersion"))
+        assertEquals(prepared, DistributionPreparer.read(target)?.copy(warnings = prepared.warnings))
+        assertEquals(build, DistributionPreparer.prepareMpsOrReuse(target, platform, build, { error("not resolved") }, { error("not fetched") }).mpsVersion)
+    }
+
+    @Test
     fun `prepares the JBR in a folder of its own`() {
         val target = File(tmp, Platform.jbrDirName(jbr, platform))
         val prepared = prepareJbr(target)

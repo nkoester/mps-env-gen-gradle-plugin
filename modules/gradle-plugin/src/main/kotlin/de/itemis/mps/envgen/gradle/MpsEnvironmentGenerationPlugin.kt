@@ -59,7 +59,7 @@ class MpsEnvironmentGenerationPlugin : Plugin<Project> {
         // prepare tasks are per MPS version and JBR, which are only known once the build script ran
         project.afterEvaluate {
             extension.environments.forEach { environment ->
-                (mpsSource(environment, extension) as? MpsSource.Version)?.let {
+                (mpsSource(environment, extension, distributions) as? MpsSource.Version)?.let {
                     distributions.forVersion(it.version)
                     distributions.jbrFor(it.version, environment.jbrVersion.orNull)
                 }
@@ -74,7 +74,7 @@ class MpsEnvironmentGenerationPlugin : Plugin<Project> {
         distributions: DistributionTasks,
     ): TaskProvider<GenerateMpsEnvironmentTask> {
         val taskName = "generateMpsEnvironment-" + environment.name.replaceFirstChar { it.uppercase() }
-        val source = project.provider { mpsSource(environment, extension) }
+        val source = project.provider { mpsSource(environment, extension, distributions) }
         val jbr: Provider<PrepareJbrTask> = source.flatMap { s ->
             (s as? MpsSource.Version)?.let { v -> distributions.jbrNamed(v.version, environment.jbrVersion.orNull) } ?: project.provider { null }
         }
@@ -162,12 +162,12 @@ class MpsEnvironmentGenerationPlugin : Plugin<Project> {
         data class Version(val version: String) : MpsSource
     }
 
-    /** environment values before defaults; explicit paths before versions */
-    private fun mpsSource(environment: MpsEnvironment, extension: MpsEnvironmentsExtension): MpsSource = when {
+    /** environment values before defaults; explicit paths before versions; `prerelease` as the newest build */
+    private fun mpsSource(environment: MpsEnvironment, extension: MpsEnvironmentsExtension, distributions: DistributionTasks): MpsSource = when {
         environment.mpsPath.isPresent -> MpsSource.Path(environment.mpsPath)
-        environment.mpsVersion.isPresent -> MpsSource.Version(environment.mpsVersion.get())
+        environment.mpsVersion.isPresent -> MpsSource.Version(distributions.concrete(environment.mpsVersion.get()))
         extension.mpsPath.isPresent -> MpsSource.Path(extension.mpsPath)
-        extension.mpsVersion.isPresent -> MpsSource.Version(extension.mpsVersion.get())
+        extension.mpsVersion.isPresent -> MpsSource.Version(distributions.concrete(extension.mpsVersion.get()))
         else -> throw GradleException(
             "Environment '${environment.name}': set either mpsPath or mpsVersion (in mpsEnvironments or the environment)."
         )
