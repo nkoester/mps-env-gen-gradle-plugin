@@ -32,63 +32,67 @@ object Archives {
     }
 
     /** extracts a gzip compressed tar (ustar, GNU long names, PAX paths) keeping file modes and symlinks */
-    fun untarGz(archive: File, into: File) {
+    fun untarGz(archive: File, into: File) =
+        GZIPInputStream(archive.inputStream().buffered()).use { untar(it, into) }
+
+    /** extracts an uncompressed tar like [untarGz] */
+    fun untar(archive: File, into: File) = archive.inputStream().buffered().use { untar(it, into) }
+
+    private fun untar(stream: InputStream, into: File) {
         val root = into.toPath().toAbsolutePath().normalize()
         val deferredLinks = mutableListOf<Pair<Path, Path>>()
-        GZIPInputStream(archive.inputStream().buffered()).use { gz ->
-            val input = DataInputStream(gz)
-            var longName: String? = null
-            var longLink: String? = null
-            val header = ByteArray(BLOCK)
-            while (true) {
-                if (!readBlock(input, header)) break
-                if (header.all { it == 0.toByte() }) break
+        val input = DataInputStream(stream)
+        var longName: String? = null
+        var longLink: String? = null
+        val header = ByteArray(BLOCK)
+        while (true) {
+            if (!readBlock(input, header)) break
+            if (header.all { it == 0.toByte() }) break
 
-                val size = octal(header, 124, 12)
-                val type = header[156].toInt().toChar()
-                val name = longName ?: entryName(header)
-                val link = longLink ?: string(header, 157, 100)
-                longName = null
-                longLink = null
+            val size = octal(header, 124, 12)
+            val type = header[156].toInt().toChar()
+            val name = longName ?: entryName(header)
+            val link = longLink ?: string(header, 157, 100)
+            longName = null
+            longLink = null
 
-                when (type) {
-                    'L' -> { longName = readData(input, size).toString(Charsets.UTF_8).trimEnd('\u0000'); continue }
-                    'K' -> { longLink = readData(input, size).toString(Charsets.UTF_8).trimEnd('\u0000'); continue }
-                    'x' -> {
-                        val pax = parsePax(readData(input, size))
-                        longName = pax["path"]
-                        longLink = pax["linkpath"]
-                        continue
-                    }
-                    'g' -> { skip(input, size); continue }
+            when (type) {
+                'L' -> { longName = readData(input, size).toString(Charsets.UTF_8).trimEnd('\u0000'); continue }
+                'K' -> { longLink = readData(input, size).toString(Charsets.UTF_8).trimEnd('\u0000'); continue }
+                'x' -> {
+                    val pax = parsePax(readData(input, size))
+                    longName = pax["path"]
+                    longLink = pax["linkpath"]
+                    continue
                 }
-
-                val target = resolveInside(root, name)
-                when (type) {
-                    '5' -> Files.createDirectories(target)
-                    '2' -> {
-                        Files.createDirectories(target.parent)
-                        Files.deleteIfExists(target)
-                        try {
-                            Files.createSymbolicLink(target, Path.of(link))
-                        } catch (e: FileSystemException) {
-                            // e.g. Windows without symlink privilege: copy the target once everything is extracted
-                            deferredLinks += target to target.parent.resolve(link).normalize()
-                        } catch (e: UnsupportedOperationException) {
-                            deferredLinks += target to target.parent.resolve(link).normalize()
-                        }
-                    }
-                    '1' -> deferredLinks += target to resolveInside(root, link)
-                    '0', '\u0000', '7' -> {
-                        Files.createDirectories(target.parent)
-                        Files.newOutputStream(target).use { copy(input, it, size) }
-                        skip(input, padding(size))
-                        applyMode(target, octal(header, 100, 8).toInt())
-                    }
-                    else -> skip(input, size + padding(size))
-                }
-                if (type == '5' || type == '2' || type == '1') skip(input, size + padding(size))
+                'g' -> { skip(input, size); continue }
             }
+
+            val target = resolveInside(root, name)
+            when (type) {
+                '5' -> Files.createDirectories(target)
+                '2' -> {
+                    Files.createDirectories(target.parent)
+                    Files.deleteIfExists(target)
+                    try {
+                        Files.createSymbolicLink(target, Path.of(link))
+                    } catch (e: FileSystemException) {
+                        // e.g. Windows without symlink privilege: copy the target once everything is extracted
+                        deferredLinks += target to target.parent.resolve(link).normalize()
+                    } catch (e: UnsupportedOperationException) {
+                        deferredLinks += target to target.parent.resolve(link).normalize()
+                    }
+                }
+                '1' -> deferredLinks += target to resolveInside(root, link)
+                '0', '\u0000', '7' -> {
+                    Files.createDirectories(target.parent)
+                    Files.newOutputStream(target).use { copy(input, it, size) }
+                    skip(input, padding(size))
+                    applyMode(target, octal(header, 100, 8).toInt())
+                }
+                else -> skip(input, size + padding(size))
+            }
+            if (type == '5' || type == '2' || type == '1') skip(input, size + padding(size))
         }
         deferredLinks.forEach { (link, target) ->
             if (Files.isRegularFile(target)) {

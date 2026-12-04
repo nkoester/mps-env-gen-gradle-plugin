@@ -46,6 +46,16 @@ class DistributionPreparerTest {
     }
 
     @Test
+    fun `a missing platform plugin variant is a warning of the prepared MPS`() {
+        val target = File(tmp, "mps-2026.2-LINUX")
+        val prepared = DistributionPreparer.prepareMps(target, platform, mps, jbr, unpackMps = {
+            write(it, "bin/mps.sh", "plugins/jcef-plugin/x.so", "platform-plugins/readme.txt")
+        })
+        assertTrue(prepared.warnings.any { "platform-plugins/unix.x64.tar" in it }, prepared.warnings.toString())
+        assertFalse(File(target, "platform-plugins").exists())
+    }
+
+    @Test
     fun `prepares the JBR in a folder of its own`() {
         val target = File(tmp, Platform.jbrDirName(jbr, platform))
         val prepared = prepareJbr(target)

@@ -1,5 +1,7 @@
 package de.itemis.mps.envgen.distribution
 
+import de.itemis.mps.envgen.FakeNexus
+import de.itemis.mps.envgen.FakeNexus.TarEntry
 import de.itemis.mps.envgen.OS
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.condition.DisabledOnOs
@@ -8,8 +10,10 @@ import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
 import java.io.File
+import java.util.zip.GZIPInputStream
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** fake distributions follow the layouts of the Nexus zips of MPS 2022.2.4 and 2026.1 */
@@ -85,6 +89,89 @@ class DistributionLayoutTest {
 
         val expected = if (arch == Arch.AMD64) Launcher(Launcher.Kind.NATIVE, "bin/mps") else Launcher(Launcher.Kind.SCRIPT, "bin/mps.sh")
         assertEquals(expected, DistributionLayout.selectLauncher(home, platform))
+    }
+
+    @ParameterizedTest
+    @EnumSource(Arch::class)
+    fun `linux 2026_2 takes the launchers of its arch folder`(arch: Arch) {
+        val platform = Platform.of(OS.LINUX, arch)
+        val home = generic2026(File(tmp, "home"))
+        tree(home, "bin/linux-aarch64/mps", "bin/linux-aarch64/fsnotifier", "bin/linux-aarch64/restarter")
+        DistributionLayout.applyLayout(home, platform)
+
+        val folder = if (arch == Arch.AARCH64) "linux-aarch64" else "linux"
+        listOf("mps", "fsnotifier", "restarter").forEach { assertEquals("bin/$folder/$it", File(home, "bin/$it").readText()) }
+    }
+
+    /** generic zip 2026.2: Linux x64 variants in plugins/, all variants in platform-plugins/<platform>.tar */
+    private fun generic2026x2(home: File) = generic2026(home).also {
+        tree(it, "plugins/jcef-plugin/lib/linux-x64.so", "plugins/mps-core/lib/core.jar", "plugins/terminal/lib/linux-x64.so")
+        listOf("unix.x64", "unix.aarch64", "mac.aarch64", "win.x64").forEach { variant ->
+            val tar = GZIPInputStream(
+                FakeNexus.tgz(listOf(TarEntry("jcef-plugin/lib/$variant.so", variant), TarEntry("terminal/lib/$variant.so", variant))).inputStream()
+            ).readBytes()
+            File(it, "platform-plugins/$variant.tar").apply { parentFile.mkdirs() }.writeBytes(tar)
+        }
+    }
+
+    @Test
+    fun `installs the host variant of the platform plugins`() {
+        val platform = Platform.of(OS.MAC, Arch.AARCH64)
+        val home = generic2026x2(File(tmp, "home"))
+        assertNull(DistributionLayout.installPlatformPlugins(home, platform))
+
+        assertEquals(listOf("mac.aarch64.so"), File(home, "plugins/jcef-plugin/lib").list()!!.toList())
+        assertEquals(listOf("mac.aarch64.so"), File(home, "plugins/terminal/lib").list()!!.toList())
+        assertTrue(File(home, "plugins/mps-core/lib/core.jar").isFile, "other plugins stay")
+        assertEquals(setOf("jcef-plugin", "mps-core", "terminal"), File(home, "plugins").list()!!.toSet())
+        assertFalse(File(home, "platform-plugins").exists())
+    }
+
+    @Test
+    @DisabledOnOs(JUnitOS.WINDOWS)
+    fun `platform plugins keep symlinks and executable bits`() {
+        val home = generic2026x2(File(tmp, "home"))
+        val tar = GZIPInputStream(
+            FakeNexus.tgz(
+                listOf(
+                    TarEntry("jcef-plugin/jcef/Chromium.framework/Versions/A/Chromium", "lib", mode = 0b111_101_101),
+                    TarEntry("jcef-plugin/jcef/Chromium.framework/Versions/Current", type = '2', linkName = "A"),
+                    TarEntry("jcef-plugin/jcef/helper", "helper", mode = 0b111_101_101),
+                )
+            ).inputStream()
+        ).readBytes()
+        File(home, "platform-plugins/mac.aarch64.tar").writeBytes(tar)
+        assertNull(DistributionLayout.installPlatformPlugins(home, Platform.of(OS.MAC, Arch.AARCH64)))
+
+        val current = File(home, "plugins/jcef-plugin/jcef/Chromium.framework/Versions/Current").toPath()
+        assertTrue(java.nio.file.Files.isSymbolicLink(current))
+        assertTrue(File(current.toFile(), "Chromium").isFile)
+        assertTrue(File(home, "plugins/jcef-plugin/jcef/helper").canExecute())
+    }
+
+    @Test
+    fun `keeps the Linux x64 plugins without a variant for the host`() {
+        val home = generic2026x2(File(tmp, "home"))
+        val warning = DistributionLayout.installPlatformPlugins(home, Platform.of(OS.MAC, Arch.AMD64))
+
+        assertTrue(warning!!.contains("platform-plugins/mac.x64.tar"), warning)
+        assertTrue(File(home, "plugins/jcef-plugin/lib/linux-x64.so").isFile)
+        assertFalse(File(home, "platform-plugins").exists())
+    }
+
+    @Test
+    fun `zips without platform plugins stay untouched`() {
+        val home = tree(generic2026(File(tmp, "home")), "plugins/jcef-plugin/lib/x.so")
+        assertNull(DistributionLayout.installPlatformPlugins(home, Platform.of(OS.WINDOWS, Arch.AMD64)))
+        assertTrue(File(home, "plugins/jcef-plugin/lib/x.so").isFile)
+    }
+
+    @Test
+    fun `platform plugin archive names match the generic zip`() {
+        assertEquals("platform-plugins/unix.x64.tar", Platform.of(OS.LINUX, Arch.AMD64).platformPluginsArchive)
+        assertEquals("platform-plugins/unix.aarch64.tar", Platform.of(OS.LINUX, Arch.AARCH64).platformPluginsArchive)
+        assertEquals("platform-plugins/mac.aarch64.tar", Platform.of(OS.MAC, Arch.AARCH64).platformPluginsArchive)
+        assertEquals("platform-plugins/win.x64.tar", Platform.of(OS.WINDOWS, Arch.AMD64).platformPluginsArchive)
     }
 
     @Test

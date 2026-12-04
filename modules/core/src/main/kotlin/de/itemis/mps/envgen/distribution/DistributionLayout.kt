@@ -2,6 +2,7 @@ package de.itemis.mps.envgen.distribution
 
 import de.itemis.mps.envgen.OS
 import java.io.File
+import java.io.IOException
 
 data class Launcher(val kind: Kind, val path: String) {
     enum class Kind { NATIVE, SCRIPT }
@@ -26,6 +27,8 @@ object DistributionLayout {
     val MPS_CONTENT = setOf("bin", "lib", "plugins", "languages", "license")
     val JBR_CONTENT = setOf("bin", "lib", "conf", "Contents", "legal")
 
+    private const val PLATFORM_PLUGINS = "platform-plugins"
+
     /**
      * Moves the content of a single top-level directory one level up; archives without one (e.g. Nexus MPS zips)
      * or whose single directory is part of the content ([contentNames]) are left untouched.
@@ -42,8 +45,9 @@ object DistributionLayout {
     }
 
     /**
-     * Applies the OS specific layout of the generic zip in place: files of `bin/<os>` and `bin/<os>/<arch>` into `bin`,
-     * files of `lib/jna/<arch>` into `lib/jna`, and the macOS bundle skeleton (`bin/mac/Contents`) into the MPS home.
+     * Applies the OS specific layout of the generic zip in place: files of `bin/<os>`, `bin/<os>/<arch>` and
+     * `bin/<os>-<arch>` (2026.2 and later: `bin/linux-aarch64`) into `bin`, files of `lib/jna/<arch>` into `lib/jna`,
+     * and the macOS bundle skeleton (`bin/mac/Contents`) into the MPS home.
      *
      * @param home MPS home, i.e. `distributionRoot/platform.homePath`
      */
@@ -51,6 +55,7 @@ object DistributionLayout {
         val bin = File(home, "bin")
         overlayFiles(File(bin, platform.distFolder), bin)
         overlayFiles(File(bin, "${platform.distFolder}/${platform.arch.mpsName}"), bin)
+        overlayFiles(File(bin, "${platform.distFolder}-${platform.arch.mpsName}"), bin)
         overlayFiles(File(home, "lib/jna/${platform.arch.mpsName}"), File(home, "lib/jna"))
 
         val bundleSkeleton = File(bin, "${platform.distFolder}/Contents")
@@ -59,6 +64,36 @@ object DistributionLayout {
             val archLauncher = File(home, "MacOS/mps-${platform.arch.macLauncherSuffix}")
             if (archLauncher.isFile) archLauncher.copyTo(File(home, platform.nativeLauncher), overwrite = true)
         }
+    }
+
+    /**
+     * Newer generic zips (2026.2 and later) contain the native bundled plugins (`jcef-plugin`, `terminal`) for Linux x64
+     * in `plugins/` and the variants of all platforms in `platform-plugins/<platform>.tar`. Replaces the plugins with
+     * the host variant and removes `platform-plugins/` (about 1.7 GB).
+     *
+     * @return a warning if the zip has no variant for the host; the Linux x64 plugins then stay
+     */
+    fun installPlatformPlugins(home: File, platform: Platform): String? {
+        val variants = File(home, PLATFORM_PLUGINS)
+        if (!variants.isDirectory) return null
+        val archive = File(home, platform.platformPluginsArchive)
+        val warning = if (archive.isFile) {
+            val plugins = File(home, "plugins")
+            val unpacked = File(plugins, ".platform-${System.nanoTime()}")
+            Archives.untar(archive, unpacked)
+            unpacked.listFiles().orEmpty().forEach { plugin ->
+                val target = File(plugins, plugin.name)
+                if (target.exists() && !target.deleteRecursively()) throw IOException("Unable to replace $target")
+                if (!plugin.renameTo(target)) throw IOException("Unable to move $plugin to $target")
+            }
+            unpacked.delete()
+            null
+        } else {
+            "No ${platform.platformPluginsArchive} for ${platform.jbrClassifier}; the bundled plugins for Linux x64 " +
+                "stay (JCEF and the terminal may not work)"
+        }
+        if (!variants.deleteRecursively()) throw IOException("Unable to delete $variants")
+        return warning
     }
 
     /** sets the executable bit on launchers and native helpers in `bin/` and `MacOS/`; no-op on Windows file systems */

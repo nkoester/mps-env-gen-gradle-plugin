@@ -48,6 +48,14 @@ data class Platform(
 ) {
     val jbrClassifier: String get() = "$jbrOs-${arch.jbrName}"
 
+    /** host variant of the native bundled plugins in newer generic zips: `platform-plugins/<name>.tar` */
+    val platformPluginsArchive: String
+        get() = "platform-plugins/" + when (os) {
+            OS.LINUX -> "unix"
+            OS.MAC -> "mac"
+            else -> "win"
+        } + ".${arch.jbrName}.tar"
+
     private val jbrOs: String
         get() = when (os) {
             OS.LINUX -> "linux"

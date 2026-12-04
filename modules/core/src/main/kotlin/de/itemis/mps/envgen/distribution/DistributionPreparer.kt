@@ -120,9 +120,10 @@ object DistributionPreparer {
         unpackMps(home)
         DistributionLayout.stripSingleTopLevelDirectory(home, DistributionLayout.MPS_CONTENT)
         DistributionLayout.applyLayout(home, platform)
+        val pluginWarning = DistributionLayout.installPlatformPlugins(home, platform)
         DistributionLayout.setExecutableBits(home)
 
-        val validation = DistributionLayout.validate(home, platform)
+        val validation = DistributionLayout.validate(home, platform).let { it.copy(warnings = it.warnings + listOfNotNull(pluginWarning)) }
         if (!validation.isValid) {
             throw DistributionPreparationException(
                 "Prepared MPS $mpsVersion in $target is not runnable:\n" + validation.errors.joinToString("\n") { " - $it" }

@@ -43,6 +43,16 @@ class ArchivesTest {
     }
 
     @Test
+    fun `untars an uncompressed tar`() {
+        val tar = File(tmp, "a.tar").apply {
+            writeBytes(java.util.zip.GZIPInputStream(tgz(TarEntry("jcef-plugin/lib/x.so", "x")).inputStream()).readBytes())
+        }
+        val out = File(tmp, "out")
+        Archives.untar(tar, out)
+        assertEquals("x", File(out, "jcef-plugin/lib/x.so").readText())
+    }
+
+    @Test
     fun `rejects zip entries outside of the target`() {
         assertThrows<IOException> { Archives.unzip(zip("../evil" to "x"), File(tmp, "out")) }
     }
