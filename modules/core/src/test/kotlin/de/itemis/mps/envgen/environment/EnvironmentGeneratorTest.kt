@@ -47,6 +47,16 @@ class EnvironmentGeneratorTest {
     }
 
     @Test
+    fun `logs to the console on every MPS version`() {
+        val spec = spec()
+        EnvironmentGenerator().generate(spec)
+        val vmoptions = File(spec.mpsConfigDir, "mps64.vmoptions").readLines()
+        // default on up to 2026.1, off from 2026.3 (LoggerFactory: Boolean.getBoolean)
+        assertTrue("-Didea.log.console=true" in vmoptions, vmoptions.toString())
+        assertFalse(vmoptions.any { it.startsWith("-Didea.log.config.file") }, "read by no MPS version")
+    }
+
+    @Test
     fun `no consent or user agreement dialog blocks the first start`() {
         val spec = spec()
         EnvironmentGenerator().generate(spec)

@@ -42,7 +42,8 @@
 -Dintellij.config.imported.in.current.session=true
 -Didea.initially.ask.config=true
 -Dperformance.watcher.freeze.report=false
--Didea.log.config.file=log.xml
+#Log warnings and errors to the console, as up to MPS 2026.1; from 2026.3 on the platform turns it off by default
+-Didea.log.console=true
 #No usage statistics, independent of the machine-wide consent: never sent, and not collected (MPS 2023.3+)
 -Didea.suppress.statistics.report=true
 -Didea.disable.collect.statistics=true
